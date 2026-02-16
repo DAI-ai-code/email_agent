@@ -12,7 +12,7 @@ class GroqClient:
         """
         try:
             completion = self.client.chat.completions.create(
-                model="llama3-8b-8192",
+                model="llama3.1-8b-instant",
                 messages=[
                     {"role": "system", "content": "You are a helpful AI assistant that analyzes email attachments and content."},
                     {"role": "user", "content": f"{prompt}\n\nContent:\n{text[:15000]}"} # Truncate to avoid context limit issues for now
