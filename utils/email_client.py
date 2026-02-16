@@ -2,7 +2,22 @@ import imaplib
 import email
 from email.header import decode_header
 from bs4 import BeautifulSoup
-import datetime
+import base64
+
+
+def decode_mime_header(header):
+    """Safely decode MIME-encoded email headers."""
+    if not header:
+        return ""
+    decoded_parts = decode_header(header)
+    result = ""
+    for part, encoding in decoded_parts:
+        if isinstance(part, bytes):
+            result += part.decode(encoding or "utf-8", errors="ignore")
+        else:
+            result += part
+    return result
+
 
 class EmailClient:
     def __init__(self, email_user, email_pass, imap_server):
@@ -29,18 +44,16 @@ class EmailClient:
     def fetch_emails(self, limit=10):
         if not self.mail:
             return []
-        
+
         try:
             self.mail.select("inbox")
-            # Search for all emails
             status, messages = self.mail.search(None, "ALL")
             if status != "OK":
                 return []
-            
+
             email_ids = messages[0].split()
-            # Get the latest 'limit' emails
             latest_email_ids = email_ids[-limit:]
-            latest_email_ids.reverse() # Show newest first
+            latest_email_ids.reverse()
 
             emails = []
             for e_id in latest_email_ids:
@@ -48,17 +61,10 @@ class EmailClient:
                 for response_part in msg_data:
                     if isinstance(response_part, tuple):
                         msg = email.message_from_bytes(response_part[1])
-                        
-                        # Decode subject
-                        subject, encoding = decode_header(msg["Subject"])[0]
-                        if isinstance(subject, bytes):
-                            subject = subject.decode(encoding if encoding else "utf-8")
-                        
-                        # Decode sender
-                        from_ = msg.get("From")
-                        
-                        # Date
-                        date_ = msg.get("Date")
+
+                        subject = decode_mime_header(msg.get("Subject"))
+                        from_ = decode_mime_header(msg.get("From"))
+                        date_ = msg.get("Date", "")
 
                         emails.append({
                             "id": e_id.decode(),
@@ -67,6 +73,7 @@ class EmailClient:
                             "date": date_
                         })
             return emails
+
         except Exception as e:
             print(f"Error fetching emails: {e}")
             return []
@@ -78,56 +85,67 @@ class EmailClient:
         try:
             self.mail.select("inbox")
             res, msg_data = self.mail.fetch(email_id.encode(), "(RFC822)")
-            
-            email_data = {}
+
+            body = ""
             attachments = []
-            
+
             for response_part in msg_data:
-                if isinstance(response_part, tuple):
-                    msg = email.message_from_bytes(response_part[1])
-                    
-                    # Extract Body
-                    body = ""
-                    if msg.is_multipart():
-                        for part in msg.walk():
-                            content_type = part.get_content_type()
-                            content_disposition = str(part.get("Content-Disposition"))
+                if not isinstance(response_part, tuple):
+                    continue
 
-                            if "attachment" not in content_disposition:
-                                if content_type == "text/plain":
-                                    try:
-                                        body += part.get_payload(decode=True).decode()
-                                    except: pass
-                                elif content_type == "text/html":
-                                    try:
-                                        html_body = part.get_payload(decode=True).decode()
-                                        soup = BeautifulSoup(html_body, "html.parser")
-                                        body += soup.get_text()
-                                    except: pass
-                            else:
-                                # Extract Attachment
-                                filename = part.get_filename()
-                                if filename:
-                                    file_data = part.get_payload(decode=True)
-                                    attachments.append({
-                                        "filename": filename,
-                                        "content_type": content_type,
-                                        "data": file_data
-                                    })
-                    else:
-                        content_type = msg.get_content_type()
-                        try:
+                msg = email.message_from_bytes(response_part[1])
+
+                if msg.is_multipart():
+                    for part in msg.walk():
+                        content_type = part.get_content_type()
+                        content_disposition = str(part.get("Content-Disposition", ""))
+
+                        # ---------- BODY ----------
+                        if "attachment" not in content_disposition.lower():
+                            payload = part.get_payload(decode=True)
+                            if not payload:
+                                continue
+
+                            charset = part.get_content_charset() or "utf-8"
+
                             if content_type == "text/plain":
-                                body = msg.get_payload(decode=True).decode()
-                            elif content_type == "text/html":
-                                html_body = msg.get_payload(decode=True).decode()
-                                soup = BeautifulSoup(html_body, "html.parser")
-                                body = soup.get_text()
-                        except: pass
+                                body += payload.decode(charset, errors="ignore")
 
-            email_data["body"] = body.strip()
-            email_data["attachments"] = attachments
-            return email_data
+                            elif content_type == "text/html":
+                                html = payload.decode(charset, errors="ignore")
+                                soup = BeautifulSoup(html, "html.parser")
+                                body += soup.get_text(separator="\n")
+
+                        # ---------- ATTACHMENTS ----------
+                        else:
+                            filename = part.get_filename()
+                            if filename:
+                                file_data = part.get_payload(decode=True)
+                                encoded_data = base64.b64encode(file_data).decode("ascii")
+
+                                attachments.append({
+                                    "filename": decode_mime_header(filename),
+                                    "content_type": content_type,
+                                    "data": encoded_data
+                                })
+
+                else:
+                    payload = msg.get_payload(decode=True)
+                    if payload:
+                        charset = msg.get_content_charset() or "utf-8"
+
+                        if msg.get_content_type() == "text/plain":
+                            body = payload.decode(charset, errors="ignore")
+
+                        elif msg.get_content_type() == "text/html":
+                            html = payload.decode(charset, errors="ignore")
+                            soup = BeautifulSoup(html, "html.parser")
+                            body = soup.get_text(separator="\n")
+
+            return {
+                "body": body.strip(),
+                "attachments": attachments
+            }
 
         except Exception as e:
             print(f"Error getting email details: {e}")
